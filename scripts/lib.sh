@@ -8,9 +8,26 @@ SITE_URL=https://con-mon.com/
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-# Restart uwsgi via the Opalstack app's stop/start scripts. The sleep matters: start
-# right after stop has failed to bind before.
-RESTART_CMD="cd '$REMOTE_PATH' && { ../stop >/dev/null 2>&1 || true; } && sleep 1 && ../start"
+# Restart uwsgi via the Opalstack app's stop/start scripts. `uwsgi --stop` returns
+# before the old processes let go of the port, and a start in that window dies with
+# "bind(): Address already in use" (took the site down for 30s on 2026-12-02), so
+# wait for them to exit, and retry start until uwsgi is actually running.
+restart_remote() {
+	ssh "$HOST" bash -s -- "$REMOTE_PATH" <<'REMOTE'
+	cd "$1"
+	running() { pgrep -u "$(whoami)" -f 'con-mon/env/bin/[u]wsgi --ini' >/dev/null; }
+	../stop >/dev/null 2>&1 || true
+	for _ in $(seq 40); do running || break; sleep 0.5; done
+	running && { echo "✗ old uwsgi still running after 20s" >&2; exit 1; }
+	for _ in 1 2 3; do
+		../start >/dev/null 2>&1 || true
+		sleep 2
+		running && { echo "  uwsgi started"; exit 0; }
+	done
+	echo "✗ uwsgi didn't start, see ~/logs/apps/con-mon/uwsgi.log" >&2
+	exit 1
+REMOTE
+}
 
 # Poll the site until it answers 200 (uwsgi takes a moment to come up)
 smoke_check() {

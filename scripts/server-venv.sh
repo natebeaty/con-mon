@@ -66,5 +66,5 @@ echo "✓ New venv ready; old one kept at $old"
 REMOTE
 
 echo "→ Restarting uwsgi"
-ssh "$HOST" "$RESTART_CMD"
+restart_remote
 smoke_check

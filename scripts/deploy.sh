@@ -43,6 +43,6 @@ fi
 REMOTE
 
 echo "→ Restarting uwsgi"
-ssh "$HOST" "$RESTART_CMD"
+restart_remote
 smoke_check
 echo "✓ Deployed"
