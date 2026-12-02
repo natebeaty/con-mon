@@ -21,7 +21,7 @@ done
 echo "→ Deploying '$BRANCH' to $HOST:$REMOTE_PATH"
 ssh "$HOST" bash -s -- "$REMOTE_PATH" "$VENV" "$BRANCH" "$install" <<'REMOTE'
 set -euo pipefail
-cd "$1"; venv=$2; branch=$3; install=$4
+cd "$1"; venv=$2; branch=$3; install=${4:-}  # ssh drops empty args
 
 before=$(git rev-parse HEAD)
 git pull -q --ff-only origin "$branch"

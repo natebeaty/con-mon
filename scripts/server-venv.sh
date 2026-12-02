@@ -19,7 +19,7 @@ python=${1:-}
 echo "→ Checking $HOST"
 ssh "$HOST" bash -s -- "$REMOTE_PATH" "$VENV" "$python" <<'REMOTE'
 set -euo pipefail
-cd "$1"; venv=$2; python=$3
+cd "$1"; venv=$2; python=${3:-}  # ssh drops empty args
 if [ -z "$python" ]; then
 	for v in 3.13 3.12 3.11; do
 		if command -v "python$v" >/dev/null 2>&1; then python="python$v"; break; fi
@@ -35,7 +35,7 @@ read -rp "Rebuild $VENV with that python and restart? Type 'yes': " confirm
 
 ssh "$HOST" bash -s -- "$REMOTE_PATH" "$VENV" "$python" <<'REMOTE'
 set -euo pipefail
-cd "$1"; venv=$2; python=$3
+cd "$1"; venv=$2; python=${3:-}  # ssh drops empty args
 if [ -z "$python" ]; then
 	for v in 3.13 3.12 3.11; do
 		if command -v "python$v" >/dev/null 2>&1; then python="python$v"; break; fi
