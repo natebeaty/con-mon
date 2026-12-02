@@ -1,8 +1,8 @@
 # Shared settings for scripts/*.sh (sourced, not run)
 
-HOST=natebeaty@con-mon.com
+HOST=nbopal                                       # opal3.opalstack.com, see ~/.ssh/config
 REMOTE_PATH=/home/natebeaty/apps/con-mon/conmon   # git checkout; uwsgi start/stop scripts live one dir up
-VENV="$REMOTE_PATH/.venv"
+VENV=/home/natebeaty/apps/con-mon/env             # used by ../start, uwsgi.ini and the cron jobs
 BRANCH=master
 SITE_URL=https://con-mon.com/
 
