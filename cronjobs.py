@@ -1,19 +1,12 @@
-from flask import Flask
-from flask_sqlalchemy import SQLAlchemy
-from flask_script import Manager, Command
+import sys
 from datetime import date, datetime, timedelta
-from app import Condate, Tag, Phrase
+from app import app, db, Condate, Tag, Phrase
 import config
 import random
 # from mastodon import Mastodon
 from atproto import Client, client_utils
 
-app = Flask(__name__)
-app.config.from_object('config')
-manager = Manager(app)
-db = SQLAlchemy(app)
-
-class Social(Command):
+class Social:
     """
     Social alerts!
     Weekly and monthly notices of approaching convention dates
@@ -97,7 +90,13 @@ class Social(Command):
         db.session.commit()
         print(output)
 
-manager.add_command('social', Social())
+commands = {
+    'social': Social,
+}
 
 if __name__ == "__main__":
-    manager.run()
+    if len(sys.argv) != 2 or sys.argv[1] not in commands:
+        print("usage: python %s {%s}" % (sys.argv[0], ','.join(commands)))
+        sys.exit(1)
+    with app.app_context():
+        commands[sys.argv[1]]().run()

@@ -1,0 +1,99 @@
+{% extends 'admin/master.html' %}
+
+{% set fields = [
+  ('start_date', 'Start date', 'e.g. nov 13, 2027 — or a range like Nov 13–14, 2027'),
+  ('end_date', 'End date', 'optional'),
+  ('registration_opens', 'Registration opens', 'optional'),
+  ('registration_closes', 'Registration closes', 'optional'),
+] %}
+
+{% block head_css %}
+  {{ super() }}
+  <style>
+    .quick-add { max-width: 46rem; }
+    .quick-add .context { color: #6c757d; margin-bottom: 1.5rem; }
+    .quick-add .context strong { color: #212529; }
+    .quick-add label { font-weight: 600; margin-bottom: .25rem; }
+    .quick-add input.form-control { font-size: 1.1rem; }
+    .quick-add .preview { min-height: 1.4rem; font-size: .9rem; margin-top: .25rem; }
+    .quick-add .preview.ok { color: #198754; }
+    .quick-add .preview.ok::before { content: '→ '; }
+    .quick-add .preview.bad { color: #dc3545; }
+  </style>
+{% endblock %}
+
+{% block body %}
+<div class="quick-add">
+  <h2>Add dates for {{ convention.title }}</h2>
+  <div class="context">
+    {% if convention.location %}{{ convention.location }} · {% endif %}
+    {% if convention.url %}<a href="{{ convention.url }}" target="_blank" rel="noopener">{{ convention.url }} ↗</a>{% endif %}
+    {% if last %}
+    <div>Last: <strong>{{ last.title }}</strong>, {{ format_date_range(last.start_date, last.end_date) }}
+      {%- if last.registration_closes %} · registration closed {{ format_date(last.registration_closes) }}{% endif %}</div>
+    {% endif %}
+  </div>
+
+  {% if errors._form %}<div class="alert alert-danger">{{ errors._form }}</div>{% endif %}
+
+  <form method="POST" id="quick-add" autocomplete="off"
+        data-preview-url="{{ url_for('condate.quick_add_preview', convention_id=convention.id) }}">
+    {{ form.csrf_token }}
+    {% for name, label, placeholder in fields %}
+    <div class="form-group">
+      <label for="{{ name }}">{{ label }}</label>
+      <input type="text" class="form-control{% if errors[name] %} is-invalid{% endif %}" id="{{ name }}" name="{{ name }}"
+             value="{{ values.get(name, '') }}" placeholder="{{ placeholder }}"{% if loop.first %} autofocus{% endif %}>
+      <div class="preview{% if errors[name] %} bad{% endif %}" data-for="{{ name }}">{{ errors[name] or '' }}</div>
+    </div>
+    {% endfor %}
+
+    <button type="submit" class="btn btn-success" id="submit-btn">Publish</button>
+    <a href="{{ return_url }}" class="btn btn-link">Cancel</a>
+    <a href="{{ url_for('condate.create_view', convention_id=convention.id, url=return_url) }}" class="btn btn-link float-right">Full form</a>
+  </form>
+</div>
+{% endblock %}
+
+{% block tail %}
+  {{ super() }}
+  <script>
+  (function() {
+    var form = document.getElementById('quick-add');
+    var button = document.getElementById('submit-btn');
+    var timer, seq = 0;
+
+    function update() {
+      var params = new URLSearchParams();
+      form.querySelectorAll('input[type=text]').forEach(function(input) { params.set(input.name, input.value); });
+      var mine = ++seq;
+      fetch(form.dataset.previewUrl + '?' + params.toString(), { credentials: 'same-origin' })
+        .then(function(r) { return r.json(); })
+        .then(function(data) {
+          if (mine !== seq) return;  // a newer request is in flight
+          Object.keys(data.fields).forEach(function(name) {
+            var f = data.fields[name];
+            var el = form.querySelector('.preview[data-for="' + name + '"]');
+            var input = document.getElementById(name);
+            var typed = input.value.trim() !== '';
+            if (f.error) {
+              el.textContent = f.error; el.className = 'preview bad';
+            } else if (f.date) {
+              el.textContent = f.date + (typed ? '' : ' (from the start date range)'); el.className = 'preview ok';
+            } else {
+              el.textContent = ''; el.className = 'preview';
+            }
+            input.classList.toggle('is-invalid', !!f.error);
+          });
+          button.textContent = data.title ? 'Publish ' + data.title : 'Publish';
+        });
+    }
+
+    form.addEventListener('input', function() {
+      clearTimeout(timer);
+      timer = setTimeout(update, 200);
+    });
+    update();
+  })();
+  </script>
+{% endblock %}

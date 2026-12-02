@@ -2,9 +2,15 @@ from flask import Flask, render_template, request, flash, redirect, url_for, Res
 from flask_sqlalchemy import SQLAlchemy
 from flask_mail import Mail, Message
 from datetime import datetime, date, time, timedelta
-from marshmallow import Schema, fields, pprint
-from flask_superadmin import Admin, expose, BaseView, AdminIndexView as _AdminIndexView
-from flask_superadmin.model import ModelAdmin as _ModelAdmin
+from marshmallow import Schema, fields
+from sqlalchemy import and_, or_, func
+from flask_admin import Admin, AdminIndexView as _AdminIndexView, expose
+from flask_admin.actions import action
+from flask_admin.helpers import get_form_data, get_redirect_target
+from human_dates import interpret_condate_dates, DATE_FIELDS
+from flask_admin.contrib.sqla import ModelView as _ModelView
+from flask_admin.form import SecureForm
+from flask_admin.theme import Bootstrap4Theme
 from dateutil import parser
 from icalendar import Calendar, Event
 from functools import wraps
@@ -151,6 +157,14 @@ def away_tags(dt):
         output += ' far-away'
     return output
 
+### helpers
+
+def is_xhr():
+    """
+    Replacement for request.is_xhr (removed in Werkzeug 1.0)
+    """
+    return request.headers.get('X-Requested-With', '').lower() == 'xmlhttprequest'
+
 ### main views
 
 @app.route('/')
@@ -256,7 +270,7 @@ def approve_condate():
     if (condate):
         condate.published = True
         db.session.commit()
-        flash('Condate approved ok! <a href="/admin/condate/%s/">Edit Condate</a>' % condate.id)
+        flash('Condate approved ok! <a href="%s">Edit Condate</a>' % url_for('condate.edit_view', id=condate.id))
     return redirect(url_for('index'))
 
 @app.route('/submit_condate', methods=['POST'])
@@ -266,7 +280,7 @@ def submit_condate():
     """
     start_date = request.form.get('start_date', '')
     if request.form.get('diebots_5000', None) or start_date == '' or start_date == str(datetime.now())[:10]:
-        if request.is_xhr:
+        if is_xhr():
             return jsonify({ 'message': 'Suspected as spam.' })
         else:
             flash('Suspected as spam.')
@@ -338,10 +352,10 @@ def submit_condate():
         reply_to = email
     else:
         reply_to = ''
-    submit_msg = submit_msg + '\n\nEdit Condate: %sadmin/condate/%s/\n' % (request.url_root, condate.id)
+    submit_msg = submit_msg + '\n\nEdit Condate: %s\n' % url_for('condate.edit_view', id=condate.id, _external=True)
     submit_msg = submit_msg + 'Approve: %sapprove_condate?hash=%s\n' % (request.url_root, condate.submission_hash)
     if convention_id == 'other':
-        submit_msg = submit_msg + 'Edit Convention: %sadmin/convention/%s/\n' % (request.url_root, convention.id)
+        submit_msg = submit_msg + 'Edit Convention: %s\n' % url_for('convention.edit_view', id=convention.id, _external=True)
     msg = Message('New con-mon submission (%s)' % condate.title,
         sender = 'hal@con-mon.com',
         reply_to = reply_to,
@@ -349,7 +363,7 @@ def submit_condate():
     msg.body = submit_msg
     mail.send(msg)
 
-    if request.is_xhr:
+    if is_xhr():
         return jsonify({
             'success': True,
             'message': 'The condate was submitted ok and is in review!'
@@ -375,45 +389,214 @@ def is_authenticated():
     return auth and check_auth(auth.username, auth.password)
 
 
-class ModelAdmin(_ModelAdmin):
-
+class AdminAuthMixin:
+    """
+    Basic auth for all admin views
+    """
     def is_accessible(self):
         return is_authenticated()
 
-    def _handle_view(self, name, *args, **kwargs):
-        if not self.is_accessible():
-            return authenticate()
+    def inaccessible_callback(self, name, **kwargs):
+        return authenticate()
 
-class AdminIndexView(_AdminIndexView):
+class QuickAddForm(SecureForm):
+    """
+    CSRF only; the quick add view reads its free-text date fields itself
+    """
+    pass
+
+def quick_add_title(convention, start_date):
+    return '%s %s' % (convention.title, start_date.year)
+
+def format_date(d):
+    return d.strftime('%a, %b %-d, %Y') if d else ''
+
+def format_date_range(start, end=None):
+    if not end or end == start:
+        return format_date(start)
+    if start.year == end.year:
+        return '%s – %s' % (start.strftime('%a, %b %-d'), format_date(end))
+    return '%s – %s' % (format_date(start), format_date(end))
+
+class AdminIndexView(AdminAuthMixin, _AdminIndexView):
     @expose('/')
     def index(self):
-        if not is_authenticated():
-            return authenticate()
-        return self.render('admin/index.html')
-        # return super(AdminIndexView, self).index()
+        """
+        Dashboard: things that need attention, and what's coming up
+        """
+        today = date.today()
+        published = and_(Condate.published == True, Condate.cancelled.isnot(True))
 
-class ConventionAdmin(ModelAdmin):
-    session = db.session
-    fields = list_display = ('title', 'location', 'url', 'twitter', 'tags', 'archived',)
+        # submissions waiting to be approved
+        pending = Condate.query.filter(Condate.published.isnot(True), Condate.cancelled.isnot(True), Condate.start_date >= today).order_by(Condate.start_date).all()
+        stale_pending = Condate.query.filter(Condate.published.isnot(True), Condate.start_date < today).count()
 
-class TagAdmin(ModelAdmin):
-    session = db.session
-    fields = list_display = ('title',)
+        # active conventions with no upcoming published condate
+        last_dates = db.session.query(Condate.convention_id, func.max(Condate.start_date).label('last_date')).filter(Condate.published == True).group_by(Condate.convention_id).subquery()
+        needs_dates = db.session.query(Convention, last_dates.c.last_date) \
+            .outerjoin(last_dates, last_dates.c.convention_id == Convention.id) \
+            .filter(Convention.archived.isnot(True), or_(last_dates.c.last_date == None, last_dates.c.last_date < today)) \
+            .order_by(last_dates.c.last_date.desc()).all()
 
-class CondateAdmin(ModelAdmin):
-    session = db.session
-    fields = ('convention', 'title', 'start_date', 'end_date', 'registration_opens', 'registration_closes', 'published', 'cancelled', 'notes', 'public_notes', 'submission_hash',)
-    list_display = ('title', 'start_date', 'end_date', 'registration_opens', 'registration_closes', 'published', 'cancelled', )
+        # bluesky posts cronjobs.py will make in the next two weeks (same rules as the cronjob)
+        social_posts = []
+        indie_tag = Tag.query.filter(Tag.title == 'Indie').first()
+        if indie_tag:
+            social_filter = and_(Condate.published == True, Condate.cancelled == False, Condate.convention.has(Convention.tags.contains(indie_tag)))
+            for column, days_before, label in (
+                (Condate.start_date, 7, 'is a week away'),
+                (Condate.start_date, 30, 'is a month away'),
+                (Condate.registration_closes, 7, 'registration closes in a week'),
+            ):
+                window_start = today + timedelta(days=days_before)
+                for c in Condate.query.filter(social_filter, column >= window_start, column < window_start + timedelta(days=14)).all():
+                    social_posts.append((getattr(c, column.key) - timedelta(days=days_before), c, label))
+            social_posts.sort(key=lambda p: (p[0], p[1].title))
 
-class PhraseAdmin(ModelAdmin):
-    session = db.session
-    fields = list_display = ('body','num_uses',)
+        # published condates in the next 30 days
+        coming_up = Condate.query.filter(Condate.published == True, Condate.start_date >= today, Condate.start_date <= today + timedelta(days=30)).order_by(Condate.start_date).all()
 
-admin = Admin(app, index_view=AdminIndexView(), name='Con Mon')
-admin.register(Convention, ConventionAdmin)
-admin.register(Condate, CondateAdmin)
-admin.register(Tag, TagAdmin)
-admin.register(Phrase, PhraseAdmin)
+        # newest published condates (no publish timestamp, so newest by id)
+        recently_added = Condate.query.filter(published).order_by(Condate.id.desc()).limit(10).all()
+
+        return self.render('admin/index.html',
+            today = today,
+            pending = pending,
+            stale_pending = stale_pending,
+            needs_dates = needs_dates,
+            social_posts = social_posts,
+            coming_up = coming_up,
+            recently_added = recently_added,
+            action_form = condate_admin.action_form(),
+            )
+
+class ModelView(AdminAuthMixin, _ModelView):
+    form_base_class = SecureForm
+
+    @expose('/<int:id>/')
+    def legacy_edit_view(self, id):
+        """
+        Redirect old Flask-SuperAdmin edit urls (e.g. /admin/condate/5/)
+        still floating around in emails
+        """
+        return redirect(self.get_url('.edit_view', id=id))
+
+class ConventionAdmin(ModelView):
+    column_list = form_columns = ('title', 'location', 'url', 'twitter', 'tags', 'archived',)
+    column_searchable_list = ('title', 'location',)
+    column_filters = ('archived',)
+
+class TagAdmin(ModelView):
+    column_list = form_columns = ('title',)
+
+class CondateAdmin(ModelView):
+    form_columns = ('convention', 'title', 'start_date', 'end_date', 'registration_opens', 'registration_closes', 'published', 'cancelled', 'notes', 'public_notes', 'submission_hash',)
+    column_list = ('title', 'start_date', 'end_date', 'registration_opens', 'registration_closes', 'published', 'cancelled', )
+    column_searchable_list = ('title',)
+    column_filters = ('published', 'cancelled', 'start_date',)
+
+    @action('publish', 'Publish', 'Publish the selected condates?')
+    def action_publish(self, ids):
+        condates = Condate.query.filter(Condate.id.in_(ids)).all()
+        for condate in condates:
+            condate.published = True
+        db.session.commit()
+        flash('Published %s' % ', '.join(c.title for c in condates))
+
+    @action('unpublish', 'Unpublish', 'Unpublish the selected condates?')
+    def action_unpublish(self, ids):
+        condates = Condate.query.filter(Condate.id.in_(ids)).all()
+        for condate in condates:
+            condate.published = False
+        db.session.commit()
+        flash('Unpublished %s' % ', '.join(c.title for c in condates))
+
+    def create_form(self, obj=None):
+        """
+        Prefill convention + title from ?convention_id= (used by dashboard "add" links)
+        """
+        form = super().create_form(obj)
+        convention_id = request.args.get('convention_id', type=int)
+        if request.method == 'GET' and convention_id:
+            convention = db.session.get(Convention, convention_id)
+            if convention:
+                form.convention.data = convention
+                last = Condate.query.filter(Condate.convention_id == convention.id).order_by(Condate.start_date.desc()).first()
+                year = last.start_date.year + 1 if last and last.start_date else date.today().year
+                form.title.data = '%s %s' % (convention.title, year)
+        return form
+
+    @expose('/quick/<int:convention_id>/', methods=('GET', 'POST'))
+    def quick_add_view(self, convention_id):
+        """
+        Simple add form for a convention's next condate:
+        free-text dates, published on save
+        """
+        convention = db.get_or_404(Convention, convention_id)
+        return_url = get_redirect_target() or self.get_url('admin.index')
+        form = QuickAddForm(get_form_data())
+        values = request.form if request.method == 'POST' else {}
+        errors = {}
+
+        if request.method == 'POST':
+            dates, errors = interpret_condate_dates(request.form)
+            if not form.validate():
+                errors['_form'] = 'The form expired, please submit it again.'
+            if not errors:
+                duplicate = Condate.query.filter(Condate.convention_id == convention.id, Condate.start_date == dates['start_date']).first()
+                if duplicate:
+                    errors['start_date'] = '%s already starts on that date' % duplicate.title
+            if not errors:
+                condate = Condate(
+                    convention_id = convention.id,
+                    title = quick_add_title(convention, dates['start_date']),
+                    published = True,
+                    cancelled = False,
+                    **dates
+                    )
+                db.session.add(condate)
+                db.session.commit()
+                flash('Published %s (%s)' % (condate.title, format_date_range(condate.start_date, condate.end_date)), 'success')
+                return redirect(return_url)
+
+        last = Condate.query.filter(Condate.convention_id == convention.id, Condate.published == True).order_by(Condate.start_date.desc()).first()
+        return self.render('admin/quick_add.html',
+            convention = convention,
+            last = last,
+            form = form,
+            values = values,
+            errors = errors,
+            return_url = return_url,
+            format_date = format_date,
+            format_date_range = format_date_range,
+            )
+
+    @expose('/quick/<int:convention_id>/preview')
+    def quick_add_preview(self, convention_id):
+        """
+        Live preview of how the quick add form's dates will be read
+        """
+        convention = db.get_or_404(Convention, convention_id)
+        dates, errors = interpret_condate_dates(request.args)
+        start = dates.get('start_date')
+        return jsonify({
+            'title': quick_add_title(convention, start) if start else None,
+            'fields': {f: {
+                'date': format_date(dates[f]) if f in dates else None,
+                'error': errors.get(f) if request.args.get(f, '').strip() else None,
+                } for f in DATE_FIELDS},
+            })
+
+class PhraseAdmin(ModelView):
+    column_list = form_columns = ('body','num_uses',)
+
+condate_admin = CondateAdmin(Condate, db)
+
+admin = Admin(app, index_view=AdminIndexView(), name='Con Mon', theme=Bootstrap4Theme())
+admin.add_view(ConventionAdmin(Convention, db))
+admin.add_view(condate_admin)
+admin.add_view(TagAdmin(Tag, db))
+admin.add_view(PhraseAdmin(Phrase, db))
 
 ### fire up the mothership
 
