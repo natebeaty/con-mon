@@ -7,10 +7,29 @@ Flask app to help frazzled cartoonists keep track of the myriad of conventions i
 
 <https://con-mon.com/>
 
-## Getting up and running
+## Local dev
 
-Set up a virtualenv with python 3.11+, e.g.: `python3.13 -m venv .venv` and then `pip install -r requirements.txt`
+Copy `config.py.example` to `config.py` and fill it in, then:
 
-Pull down `db/app.db` and set up `config.py`. Run `python app.py` for development server. Cron jobs run as `python cronjobs.py social`.
+```bash
+scripts/db-sync.sh   # pull the production db into db/app.db (local copy kept in wrk/db/)
+scripts/dev.sh       # dev server at http://127.0.0.1:5001 (sets up .venv with uv on first run)
+```
 
-For db migrations: `alembic revision -m "add column foo"` and edit migration, then run `alembic upgrade head`
+Admin is at `/admin/`. Cron jobs run as `python cronjobs.py social`.
+
+## Deploying
+
+Work goes straight to `master`.
+
+```bash
+scripts/release.sh            # push master, then deploy
+scripts/deploy.sh             # deploy what's already pushed: pull on server, pip install if
+                              # requirements.txt changed (or --install), restart uwsgi, check site
+scripts/migrate.sh            # apply alembic migrations locally
+scripts/migrate.sh --production   # ...on the server (confirms, backs up the db first)
+scripts/server-venv.sh        # rebuild the server venv on a newer python (old one kept)
+```
+
+Server settings (host, paths) are in `scripts/lib.sh`. Migrations are never run by deploys; new
+ones are flagged after a pull. New migration: `.venv/bin/alembic revision -m "add column foo"`.
