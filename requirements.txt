@@ -41,7 +41,7 @@ tlds==2026112100
 typing-inspection==0.4.5
 typing_extensions==4.16.0
 urllib3==2.8.0
-uWSGI @ https://projects.unbit.it/downloads/uwsgi-lts.tar.gz#sha256=88ab9867d8973d8ae84719cf233b7dafc54326fcaec89683c3f9f77c002cdff9
+uWSGI==2.0.31
 websockets==17.4
 Werkzeug==3.1.9
 WTForms==3.3.2
